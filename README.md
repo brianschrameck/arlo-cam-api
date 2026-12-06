@@ -363,3 +363,51 @@ A camera *on battery power* reports near ambient temperatures for it's temperatu
 6. You can't control the cameras without using the REST API directly. They are defaulted to always "armed" which means they will always send a motion notification. Video quality is defaulted to "subscription". Even if you DO control them, their state will be reset the next time they register with WiFi. Will have to build in storage of settings later.
 
 7. The camera streams have no authentication mechanism, and they are sent unencrypted over the wire. Use them only on a network you own and trust, as anybody could theoretically listen to the traffic and reconstruct the video by sniffing the packets.
+
+## Two-Way Audio on Video Doorbell (AVD1001)
+
+Unlike older Arlo Pro cameras (which accept uninvited G.711 `pcm_mulaw` on UDP port `5000`), the **Arlo Essential Wired Video Doorbell (`AVD1001`)** uses symmetric **Opus (Payload Type `97`, `32 kbps`, `48 kHz`, 20 ms frames)** RTP streams negotiated via `POST /device/<serial>/message`, and works full-duplex while RTSP video continues streaming:
+
+1. **Open Speaker (Host → Doorbell UDP `:5000`):**
+   ```json
+   {
+     "Type": "rtpInvite",
+     "ID": 59,
+     "AudioStream": {
+       "PayloadType": 97,
+       "PayloadTypeString": "OPUS",
+       "Bitrate": 32000,
+       "ID": 2
+     },
+     "buttonPressed": false
+   }
+   ```
+   The doorbell responds `Ack` with `"Port": 5000`, after which Opus PT `97` RTP can be streamed directly:
+   ```bash
+   ffmpeg -re -i input.wav -c:a libopus -ar 48000 -ac 1 -b:a 32k -application voip -frame_duration 20 -payload_type 97 -flush_packets 1 -f rtp rtp://<doorbell_ip>:5000
+   ```
+
+2. **Open Low-Latency Direct Mic Stream (Doorbell → Base Station Gateway UDP Port):**
+   ```json
+   {
+     "Type": "rtpRequest",
+     "ID": 60,
+     "AudioStream": {
+       "PayloadType": 97,
+       "PayloadTypeString": "OPUS",
+       "Port": 15004,
+       "ID": 3
+     }
+   }
+   ```
+   Bypasses the RTSP video-sync buffer and streams live 20 ms Opus PT `97` RTP packets directly from the doorbell microphone DSP to the base station gateway IP on the requested UDP port.
+
+3. **End Session:**
+   ```json
+   {
+     "Type": "rtpBye",
+     "ID": 61,
+     "Streams": [3, 2],
+     "EndOfCall": true
+   }
+   ```
